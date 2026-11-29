@@ -18,6 +18,8 @@ from mistralai.client.utils import (
 from typing import Callable, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
+import uuid
+
 
 class BaseSDK:
     sdk_configuration: SDKConfiguration
@@ -224,6 +226,58 @@ class BaseSDK:
                 headers[header] = value
 
         timeout = timeout_ms / 1000 if timeout_ms is not None else None
+
+        # FIX (issue #338): httpx falls back to application/x-www-form-urlencoded
+        # when files=[] even if media_type is multipart/form-data. This causes
+        # fields like context_bias to be silently dropped when making multipart
+        # requests without actual file uploads.
+        _files = serialized_request_body.files
+        _data = serialized_request_body.data
+        _media_type = serialized_request_body.media_type
+
+        _use_manual_multipart = (
+            _media_type is not None
+            and _media_type.startswith("multipart/")
+            and isinstance(_files, list)
+            and len(_files) == 0
+        )
+
+        if _use_manual_multipart:
+            # Manually build multipart body with boundary to ensure proper encoding
+            boundary = f"----Boundary{uuid.uuid4().hex}"
+            body_parts: List[bytes] = []
+
+            if isinstance(_data, dict):
+                for key, values in _data.items():
+                    if isinstance(values, list):
+                        for v in values:
+                            body_parts.append(
+                                f"--{boundary}\r\n"
+                                f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                                f"{v}\r\n"
+                            )
+                    else:
+                        body_parts.append(
+                            f"--{boundary}\r\n"
+                            f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                            f"{values}\r\n"
+                        )
+
+            body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+            multipart_body = b"".join(
+                p.encode("utf-8") if isinstance(p, str) else p for p in body_parts
+            )
+
+            headers["content-type"] = f"{_media_type}; boundary={boundary}"
+
+            return client.build_request(
+                method,
+                url,
+                params=query_params,
+                content=multipart_body,
+                headers=headers,
+                timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
+            )
 
         return client.build_request(
             method,
