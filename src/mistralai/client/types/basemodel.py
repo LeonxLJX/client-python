@@ -111,17 +111,25 @@ class UnrecognizedStr(str):
 class UnrecognizedInt(int):
     @classmethod
     def __get_pydantic_core_schema__(cls, _source_type: Any, _handler: Any) -> core_schema.CoreSchema:
-        # Make UnrecognizedInt only work in lax mode, not strict mode
-        # This makes it a "fallback" option when more specific types (like Literals) don't match
+        # Make UnrecognizedInt work in both lax and strict mode as a fallback
+        # when more specific types (like Literals) don't match
         def validate_lax(v: Any) -> 'UnrecognizedInt':
             if isinstance(v, cls):
                 return v
             return cls(int(v))
+
+        def validate_strict(v: Any) -> 'UnrecognizedInt':
+            if isinstance(v, cls):
+                return v
+            if isinstance(v, int):
+                return cls(v)
+            raise PydanticSerializationUnexpectedValue(f"Expected int, got {type(v)}")
+
         return core_schema.lax_or_strict_schema(
             lax_schema=core_schema.chain_schema([
                 core_schema.int_schema(),
                 core_schema.no_info_plain_validator_function(validate_lax)
             ]),
-            strict_schema=core_schema.none_schema(),  # Always fails in strict mode
+            strict_schema=core_schema.no_info_plain_validator_function(validate_strict),
             serialization=_unrecognized_serialization(cls),
         )
